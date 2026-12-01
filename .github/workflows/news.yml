@@ -41,3 +41,4 @@ jobs:
           git add news_seen.sqlite3
           git diff --cached --quiet || git commit -m "Update news history"
           git push
+

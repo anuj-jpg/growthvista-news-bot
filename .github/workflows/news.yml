@@ -31,7 +31,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          MAX_POSTS_PER_CYCLE: "3"
+          MAX_POSTS_PER_CYCLE: "10"
         run: python main.py
 
       - name: Save duplicate history

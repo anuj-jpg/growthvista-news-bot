@@ -1,70 +1,93 @@
+
 [
   {
-    "name": "RBI \u2013 Press Releases",
+    "name": "SEBI - Official Updates",
+    "url": "https://www.sebi.gov.in/sebirss.xml",
+    "category": "REGULATORY UPDATE",
+    "enabled": true
+  },
+  {
+    "name": "RBI - Press Releases",
     "url": "https://rbi.org.in/pressreleases_rss.xml",
     "category": "RBI & ECONOMY",
     "enabled": true
   },
   {
-    "name": "SEBI \u2013 Official Updates",
-    "url": "https://www.sebi.gov.in/sebirss.xml",
-    "category": "REGULATORY UPDATE",
+    "name": "RBI - Notifications",
+    "url": "https://rbi.org.in/notifications_rss.xml",
+    "category": "BANKING & REGULATION",
+    "enabled": true
+  },
+  {
+    "name": "RBI - Speeches",
+    "url": "https://www.rbi.org.in/speeches_rss.xml",
+    "category": "ECONOMY & POLICY",
+    "enabled": true
+  },
+  {
+    "name": "PIB - Government Press Releases",
+    "url": "https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=1",
+    "category": "INDIA ECONOMY",
+    "enabled": true
+  },
+  {
+    "name": "NSE - Corporate Announcements",
+    "url": "https://archives.nseindia.com/content/RSS/Online_announcements.xml",
+    "category": "CORPORATE & STOCK MARKET",
+    "enabled": true
+  },
+  {
+    "name": "NSE - Corporate Actions",
+    "url": "https://nsearchives.nseindia.com/content/RSS/Corporate_action.xml",
+    "category": "CORPORATE ACTIONS",
+    "enabled": true
+  },
+  {
+    "name": "NSE - Board Meetings",
+    "url": "https://nsearchives.nseindia.com/content/RSS/Board_Meetings.xml",
+    "category": "CORPORATE UPDATES",
+    "enabled": true
+  },
+  {
+    "name": "NSE - Financial Results",
+    "url": "https://nsearchives.nseindia.com/content/RSS/Financial_Results.xml",
+    "category": "QUARTERLY RESULTS",
     "enabled": true
   },
   {
     "name": "Economic Times",
     "url": "",
     "category": "MARKET NEWS",
-    "enabled": false,
-    "note": "Do not enable for commercial channel use unless Times Internet gives written permission/licence. ET RSS terms restrict commercial use and redistribution."
+    "enabled": false
   },
   {
     "name": "Moneycontrol",
     "url": "",
     "category": "MARKET NEWS",
-    "enabled": false,
-    "note": "Add a publisher-authorised RSS/API URL or licensed syndication endpoint."
+    "enabled": false
   },
   {
-    "name": "Mint / LiveMint",
+    "name": "Mint",
     "url": "",
     "category": "MARKET NEWS",
-    "enabled": false,
-    "note": "Mint RSS terms state personal, non-commercial use only; obtain written commercial rights before enabling."
+    "enabled": false
   },
   {
     "name": "Business Standard",
     "url": "",
     "category": "CORPORATE & ECONOMY",
-    "enabled": false,
-    "note": "Add an authorised RSS/API endpoint or licensed feed."
+    "enabled": false
   },
   {
     "name": "Reuters",
     "url": "",
     "category": "GLOBAL MARKETS",
-    "enabled": false,
-    "note": "Use a Reuters-licensed feed/API; do not scrape or redistribute article content without rights."
+    "enabled": false
   },
   {
     "name": "CNBC-TV18",
     "url": "",
     "category": "MARKET NEWS",
-    "enabled": false,
-    "note": "Add a publisher-authorised RSS/API URL or licensed syndication endpoint."
-  },
-  {
-    "name": "NSE \u2013 Corporate Announcements",
-    "url": "",
-    "category": "EXCHANGE FILING",
-    "enabled": false,
-    "note": "NSE publishes official RSS feeds for corporate announcements, financial results, board meetings and corporate actions. Add the exact RSS URL from NSE's RSS page after testing."
-  },
-  {
-    "name": "BSE \u2013 Corporate Announcements",
-    "url": "",
-    "category": "EXCHANGE FILING",
-    "enabled": false,
-    "note": "Use BSE's authorised announcement feed/API and confirm its reuse terms."
+    "enabled": false
   }
 ]

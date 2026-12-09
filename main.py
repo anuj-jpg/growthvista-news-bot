@@ -7,11 +7,12 @@ import sqlite3
 import logging
 import hashlib
 import html
-
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
-import feedparser
 import requests
+import feedparser
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -33,115 +34,225 @@ MODEL = os.getenv("OPENAI_MODEL", "gpt-5.5")
 DB = os.getenv("DB_PATH", "news_seen.sqlite3")
 MAX_POSTS = int(os.getenv("MAX_POSTS_PER_CYCLE", "5"))
 
+RSS_TIMEOUT = (5, 10)
+AI_TIMEOUT = 12
+TELEGRAM_TIMEOUT = 15
+MAX_WORKERS = 9
+
 if not TOKEN or not CHANNEL:
-    raise SystemExit("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHANNEL_ID")
+    raise SystemExit("Missing Telegram bot credentials")
 
-session = requests.Session()
-session.headers.update({
-    "User-Agent": "GrowthVistaNewsBot/1.0"
-})
+# ---------------- TEXT HELPERS ----------------
 
-
-# ---------------- TEXT CLEANING ----------------
-
-def clean(s, n=700):
-    s = re.sub(r"<[^>]+>", " ", s or "")
-    s = html.unescape(s)
-    s = re.sub(r"\s+", " ", s)
-    return s.strip()[:n]
+def clean(value, limit=700):
+    value = re.sub(r"<[^>]+>", " ", value or "")
+    value = html.unescape(value)
+    value = re.sub(r"\s+", " ", value)
+    return value.strip()[:limit]
 
 
-def normalize_text(s):
-    return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
+def normalize(value):
+    return re.sub(r"[^a-z0-9]+", "", (value or "").lower())
 
 
-# ---------------- NEWS SUMMARY ----------------
+def make_key(link):
+    return hashlib.sha256(
+        link.split("?")[0].encode()
+    ).hexdigest()
+
+
+# ---------------- PUBLISHER GROUPING ----------------
+
+def publisher_key(url):
+    host = (urlparse(url).hostname or "").lower()
+    host = host.removeprefix("www.")
+
+    # Treat subdomains as the same publisher
+    for domain in (
+        "rbi.org.in",
+        "sebi.gov.in",
+        "nseindia.com",
+        "bseindia.com",
+        "pib.gov.in"
+    ):
+        if host == domain or host.endswith("." + domain):
+            return domain
+
+    return host
+
+
+# ---------------- RSS FETCHING ----------------
+
+def fetch_feed(feed):
+
+    source = feed.get("name", "Unknown Source")
+    url = feed["url"]
+
+    try:
+        log.info("FETCHING: %s", source)
+
+        response = requests.get(
+            url,
+            headers={
+                "User-Agent": "GrowthVistaNewsBot/2.0",
+                "Accept": "application/rss+xml, application/xml, text/xml, */*"
+            },
+            timeout=RSS_TIMEOUT
+        )
+
+        response.raise_for_status()
+
+        parsed = feedparser.parse(response.content)
+
+        if parsed.bozo:
+            log.warning(
+                "RSS warning | %s | %s",
+                source,
+                parsed.bozo_exception
+            )
+
+        log.info(
+            "FETCHED: %s | Entries: %s",
+            source,
+            len(parsed.entries)
+        )
+
+        items = []
+
+        for entry in parsed.entries[:50]:
+
+            title = clean(entry.get("title", ""), 220)
+            link = (entry.get("link") or "").strip()
+
+            if not title or not link.startswith(("http://", "https://")):
+                continue
+
+            published = (
+                entry.get("published_parsed")
+                or entry.get("updated_parsed")
+            )
+
+            published_date = None
+
+            if published:
+                published_date = datetime(
+                    *published[:6],
+                    tzinfo=timezone.utc
+                )
+
+            items.append({
+                "title": title,
+                "link": link,
+                "key": make_key(link),
+                "excerpt": clean(
+                    entry.get("summary", "")
+                    or entry.get("description", ""),
+                    900
+                ),
+                "published": published_date,
+                "source": source,
+                "category": feed.get(
+                    "category",
+                    "FINANCIAL NEWS"
+                )
+            })
+
+        return feed, items
+
+    except Exception as error:
+        log.error(
+            "FEED FAILED: %s | %s",
+            source,
+            str(error)
+        )
+        return feed, []
+
+
+# ---------------- AI NEWS SUMMARY ----------------
 
 def summary(title, excerpt, source):
 
-    fallback = clean(excerpt, 350)
+    fallback = clean(excerpt, 300)
 
     if not OPENAI_KEY:
-        if fallback and normalize_text(fallback) != normalize_text(title):
+        if fallback and normalize(fallback) != normalize(title):
             return fallback
 
-        return "Please read the original report for further details."
+        return "Read the original report for further details."
 
     try:
         from openai import OpenAI
 
-        client = OpenAI(api_key=OPENAI_KEY)
+        client = OpenAI(
+            api_key=OPENAI_KEY,
+            timeout=AI_TIMEOUT,
+            max_retries=0
+        )
 
         response = client.responses.create(
             model=MODEL,
 
             instructions="""
-You are the professional financial news editor
-for GrowthVista, an Indian financial news platform.
+You are GrowthVista's financial news editor.
 
-Write a short description for the supplied headline.
+Write a clear and simple description for this news.
 
-STRICT RULES:
-
-1. Maximum 2 short sentences.
-2. Maximum 35 words.
-3. Never repeat the headline.
-4. Explain the actual development in simple English.
-5. Use only the supplied information.
-6. If the excerpt repeats the headline, paraphrase
-   the facts already available.
-7. No bullet points.
-8. No headings or category labels.
-9. No emojis.
-10. No investment advice.
-11. Never invent facts, figures or dates.
-12. Return ONLY the description.
+RULES:
+- Maximum 2 short sentences.
+- Maximum 35 words.
+- Never repeat the headline.
+- Explain the actual development.
+- Use only supplied facts.
+- If the excerpt repeats the headline,
+  paraphrase the information without inventing details.
+- No bullet points.
+- No headings.
+- No emojis.
+- No investment advice.
+- Return only the description.
 """,
 
             input=(
                 f"Source: {source}\n"
                 f"Headline: {title}\n"
-                f"News excerpt: {excerpt}"
+                f"News details: {excerpt}"
             )
         )
 
         result = clean(response.output_text, 350)
 
-        if (
-            not result
-            or normalize_text(result) == normalize_text(title)
-        ):
-            if fallback and normalize_text(fallback) != normalize_text(title):
+        if not result or normalize(result) == normalize(title):
+            if fallback and normalize(fallback) != normalize(title):
                 return fallback
 
-            return "Please read the original report for further details."
+            return "Read the original report for further details."
 
         return result
 
-    except Exception:
-        log.exception("AI summary failed")
+    except Exception as error:
+        log.error("AI SUMMARY FAILED: %s", str(error))
 
-        if fallback and normalize_text(fallback) != normalize_text(title):
+        if fallback and normalize(fallback) != normalize(title):
             return fallback
 
-        return "Please read the original report for further details."
+        return "Read the original report for further details."
 
 
 # ---------------- TELEGRAM SENDER ----------------
 
-def send(text):
+def send_message(message):
 
-    response = session.post(
+    response = requests.post(
         f"https://api.telegram.org/bot{TOKEN}/sendMessage",
 
         json={
             "chat_id": CHANNEL,
-            "text": text,
+            "text": message,
             "parse_mode": "HTML",
             "disable_web_page_preview": False
         },
 
-        timeout=25
+        timeout=TELEGRAM_TIMEOUT
     )
 
     response.raise_for_status()
@@ -154,9 +265,9 @@ def send(text):
         )
 
 
-# ---------------- MAIN NEWS PROCESS ----------------
+# ---------------- DATABASE ----------------
 
-def main():
+def initialize_database():
 
     conn = sqlite3.connect(DB)
 
@@ -168,202 +279,202 @@ def main():
     """)
 
     conn.commit()
+    return conn
 
-    with open("feeds.json", encoding="utf-8") as f:
-        feeds = [
-            feed for feed in json.load(f)
-            if feed.get("enabled") and feed.get("url")
-        ]
 
-    log.info("Total enabled feeds: %s", len(feeds))
+# ---------------- MAIN BOT ----------------
 
-    # Collect fresh news from each source separately
-    source_queues = []
+def main():
 
-    for feed in feeds:
+    started = time.time()
 
-        source = feed.get("name", "Unknown Source")
-        news_items = []
+    log.info("GROWTHVISTA BOT STARTED")
 
-        try:
+    conn = initialize_database()
 
-            parsed = feedparser.parse(feed["url"])
+    try:
 
-            log.info(
-                "SOURCE CHECK: %s | Entries: %s",
-                source,
-                len(parsed.entries)
-            )
+        with open("feeds.json", encoding="utf-8") as file:
+            feeds = [
+                feed for feed in json.load(file)
+                if feed.get("enabled") and feed.get("url")
+            ]
 
-            if parsed.bozo:
-                log.warning(
-                    "RSS warning for %s: %s",
-                    source,
-                    parsed.bozo_exception
-                )
+        log.info("ENABLED FEEDS: %s", len(feeds))
 
-            # Get recent entries first
-            for entry in parsed.entries[:50]:
+        if not feeds:
+            log.warning("No enabled RSS feeds found.")
+            return
 
-                title = clean(entry.get("title", ""), 220)
-                link = (entry.get("link") or "").strip()
+        # Fetch all RSS feeds simultaneously
+        results = []
 
-                if not title:
+        with ThreadPoolExecutor(
+            max_workers=min(MAX_WORKERS, len(feeds))
+        ) as executor:
+
+            futures = [
+                executor.submit(fetch_feed, feed)
+                for feed in feeds
+            ]
+
+            for future in as_completed(futures):
+                results.append(future.result())
+
+        # Group feeds by publisher
+        publisher_queues = {}
+
+        cutoff = (
+            datetime.now(timezone.utc)
+            - timedelta(hours=24)
+        )
+
+        for feed, items in results:
+
+            publisher = publisher_key(feed["url"])
+
+            if publisher not in publisher_queues:
+                publisher_queues[publisher] = []
+
+            for item in items:
+
+                if (
+                    item["published"]
+                    and item["published"] < cutoff
+                ):
                     continue
-
-                if not link.startswith(("http://", "https://")):
-                    continue
-
-                key = hashlib.sha256(
-                    link.split("?")[0].encode()
-                ).hexdigest()
 
                 exists = conn.execute(
                     "SELECT 1 FROM seen WHERE item_key=?",
-                    (key,)
+                    (item["key"],)
                 ).fetchone()
 
                 if exists:
                     continue
 
-                published = (
-                    entry.get("published_parsed")
-                    or entry.get("updated_parsed")
-                )
+                publisher_queues[publisher].append(item)
 
-                if published:
+        # Remove duplicates within current cycle
+        for publisher, queue in publisher_queues.items():
 
-                    published_date = datetime(
-                        *published[:6],
-                        tzinfo=timezone.utc
-                    )
+            unique = []
+            local_keys = set()
 
-                    cutoff = (
-                        datetime.now(timezone.utc)
-                        - timedelta(hours=24)
-                    )
+            for item in queue:
 
-                    if published_date < cutoff:
+                if item["key"] in local_keys:
+                    continue
 
-                        conn.execute(
-                            "INSERT OR IGNORE INTO seen VALUES (?,?)",
-                            (
-                                key,
-                                datetime.now(timezone.utc).isoformat()
-                            )
-                        )
+                local_keys.add(item["key"])
+                unique.append(item)
 
-                        continue
-
-                news_items.append({
-                    "title": title,
-                    "link": link,
-                    "excerpt": clean(
-                        entry.get("summary", "")
-                        or entry.get("description", ""),
-                        900
-                    ),
-                    "key": key,
-                    "source": source,
-                    "category": feed.get(
-                        "category",
-                        "FINANCIAL NEWS"
-                    )
-                })
-
-            conn.commit()
+            publisher_queues[publisher] = unique
 
             log.info(
                 "READY: %s | Fresh news: %s",
-                source,
-                len(news_items)
+                publisher,
+                len(unique)
             )
 
-            if news_items:
-                source_queues.append(news_items)
+        # Remove empty publisher queues
+        publisher_queues = {
+            publisher: queue
+            for publisher, queue in publisher_queues.items()
+            if queue
+        }
 
-        except Exception:
-            log.exception("Feed failed: %s", source)
+        if not publisher_queues:
+            log.info("No fresh news available.")
+            return
 
-    # Round-robin: one news from each source per round
-    sent = 0
-    rounds = 0
+        # Round-robin: one item per publisher per round
+        sent = 0
+        round_number = 0
 
-    while sent < MAX_POSTS and source_queues:
+        while sent < MAX_POSTS and publisher_queues:
 
-        next_round = []
+            round_number += 1
 
-        for queue in source_queues:
+            log.info("STARTING ROUND: %s", round_number)
 
-            if sent >= MAX_POSTS:
-                break
+            next_queues = {}
 
-            if not queue:
-                continue
+            for publisher, queue in publisher_queues.items():
 
-            item = queue.pop(0)
+                if sent >= MAX_POSTS:
+                    break
 
-            try:
+                if not queue:
+                    continue
 
-                body = summary(
-                    item["title"],
-                    item["excerpt"],
-                    item["source"]
-                )
-
-                msg = (
-                    f"<b>{html.escape(item['title'])}</b>\n\n"
-                    f"{html.escape(body)}\n\n"
-                    f"🔗 <a href=\"{html.escape(item['link'], quote=True)}\">Read Full News</a>\n"
-                    f"Source: {html.escape(item['source'])}\n\n"
-                    f"<b>GrowthVista | Transforming Research to Wealth</b>\n"
-                    f"<i>For information only. Not investment advice.</i>"
-                )
-
-                send(msg)
-
-                conn.execute(
-                    "INSERT OR IGNORE INTO seen VALUES (?,?)",
-                    (
-                        item["key"],
-                        datetime.now(timezone.utc).isoformat()
-                    )
-                )
-
-                conn.commit()
-
-                sent += 1
+                item = queue.pop(0)
 
                 log.info(
-                    "POSTED: %s | SOURCE: %s",
-                    item["title"],
-                    item["source"]
-                )
-
-                time.sleep(1)
-
-            except Exception:
-                log.exception(
-                    "Publishing failed: %s",
+                    "PREPARING: %s | %s",
+                    item["source"],
                     item["title"]
                 )
 
-            if queue:
-                next_round.append(queue)
+                try:
 
-        source_queues = next_round
-        rounds += 1
+                    body = summary(
+                        item["title"],
+                        item["excerpt"],
+                        item["source"]
+                    )
 
-    conn.close()
+                    message = (
+                        f"<b>{html.escape(item['title'])}</b>\n\n"
+                        f"{html.escape(body)}\n\n"
+                        f"🔗 <a href=\"{html.escape(item['link'], quote=True)}\">Read Full News</a>\n"
+                        f"Source: {html.escape(item['source'])}\n\n"
+                        f"<b>GrowthVista | Transforming Research to Wealth</b>\n"
+                        f"<i>For information only. Not investment advice.</i>"
+                    )
 
-    log.info(
-        "FINISHED | Total posts: %s | Rounds: %s",
-        sent,
-        rounds
-    )
+                    send_message(message)
 
+                    conn.execute(
+                        "INSERT OR IGNORE INTO seen VALUES (?,?)",
+                        (
+                            item["key"],
+                            datetime.now(timezone.utc).isoformat()
+                        )
+                    )
 
-# ---------------- START BOT ----------------
+                    conn.commit()
+
+                    sent += 1
+
+                    log.info(
+                        "SUCCESS: %s | SOURCE: %s | POSTS: %s",
+                        item["title"],
+                        item["source"],
+                        sent
+                    )
+
+                except Exception as error:
+
+                    log.exception(
+                        "PUBLISH FAILED: %s | %s",
+                        item["source"],
+                        str(error)
+                    )
+
+                if queue:
+                    next_queues[publisher] = queue
+
+            publisher_queues = next_queues
+
+        log.info(
+            "BOT FINISHED | POSTS: %s | TIME: %.2f seconds",
+            sent,
+            time.time() - started
+        )
+
+    finally:
+        conn.close()
+
 
 if __name__ == "__main__":
     main()

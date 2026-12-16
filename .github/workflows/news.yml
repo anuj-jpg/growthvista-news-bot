@@ -3,7 +3,7 @@ name: GrowthVista News Bot
 
 on:
   schedule:
-    - cron: "*/1 * * * *"
+    - cron: "* /1 * * * *"
 
   workflow_dispatch:
 
